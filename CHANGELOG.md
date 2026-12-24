@@ -25,4 +25,5 @@ after upgrading to make old placeholders report "not found" instead.
   read, or when `SAFEPASTE_REDIS_URL` is set but Redis is not available. Before, it silently
   continued with an empty vault or default settings.
 
-No command, option, import or placeholder format changed.
+No command, option, import or placeholder format changed. `--pro` still works without a license check; the
+README now says so.

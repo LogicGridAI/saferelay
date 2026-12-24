@@ -49,6 +49,13 @@ saferelay --unlock "YOUR-LICENSE-KEY"
 saferelay --status --pro
 ```
 
+### What `--pro` does
+
+`--pro` turns on the Pro shields, your protected terms and the reversible vault for that run. It does
+not check for a license. Pro use still requires one under the license terms. It is unchanged in 3.7.3,
+because removing it would quietly weaken protection in pipelines that rely on it. Any future license
+check will be announced first, and will stop with an error instead of redacting less.
+
 ## Docker
 
 ```bash
@@ -98,12 +105,12 @@ to minimize false positives.
 | Surface | Link |
 |---|---|
 | Chrome | [Chrome Web Store](https://chromewebstore.google.com/detail/saferelay-%E2%80%94-local-ai-dlp/emoeabddnlcaodeelgdfdfpjlcldjhng) |
-| Firefox | Pending Mozilla review |
+| Firefox | [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/browser-relay/) |
 | Desktop (Windows) | [saferelay.ai](https://saferelay.ai) |
 
 ## Pricing
 
-Browser extension is free (Chrome; Firefox pending). Desktop app is free to download; Pro unlocks the heavier shields. See [saferelay.ai](https://saferelay.ai/#pricing) for current plans.
+Browser extension is free (Chrome, Edge and Firefox). Desktop app is free to download; Pro unlocks the heavier shields. See [saferelay.ai](https://saferelay.ai/#pricing) for current plans.
 
 | Plan | Price |
 |---|---|

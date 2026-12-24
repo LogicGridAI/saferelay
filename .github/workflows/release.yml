@@ -10,9 +10,34 @@ permissions:
   id-token: write
 
 jobs:
+  # ── 0. Test the built packages. Nothing is published unless this passes. ───
+  test-packages:
+    name: Test wheel and sdist (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.9', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build, install and test each package
+        shell: bash
+        run: |
+          pip install build
+          python -m build
+          for package in dist/*.whl dist/*.tar.gz; do
+            pip install --force-reinstall --no-deps "$package"
+            (cd tests && python -m unittest test_release)
+          done
+
   # ── 1. PyPI ────────────────────────────────────────────────────────────────
   publish-pypi:
     name: Publish to PyPI
+    needs: test-packages
     runs-on: ubuntu-latest
     environment: release
     steps:
@@ -56,6 +81,7 @@ jobs:
   # ── 2. Docker ──────────────────────────────────────────────────────────────
   publish-docker:
     name: Publish to Docker Hub
+    needs: test-packages
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,8 +152,8 @@ jobs:
             ### Distribution
             | Channel | Install |
             |---------|---------|
-            | Chrome Web Store | [Install extension](https://chromewebstore.google.com/detail/odeoilooelkodahbbdokbollgahdcaag) |
-            | Firefox AMO | [Install extension](https://addons.mozilla.org/en-US/firefox/addon/saferelay-dlp/) |
+            | Chrome Web Store | [Install extension](https://chromewebstore.google.com/detail/emoeabddnlcaodeelgdfdfpjlcldjhng) |
+            | Firefox AMO | [Install extension](https://addons.mozilla.org/en-US/firefox/addon/browser-relay/) |
             | PyPI | `pip install saferelay==${{ env.VERSION }}` |
             | Docker | `docker pull logicgridai/saferelay:${{ env.VERSION }}` |
             | npm SDK | `npm install @logicgridai/saferelay-sdk` |
