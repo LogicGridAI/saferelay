@@ -12,17 +12,21 @@ command, the SafeRelayClient class, and the Docker image all redact
 identically to the Browser Relay / Desktop engine. No drift.
 """
 from __future__ import annotations
-__version__ = "3.7.1"
+__version__ = "3.7.3"
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Optional
 
 try:
     import redis  # type: ignore[import-untyped]
@@ -53,6 +57,10 @@ VAULT_PATH = _CONFIG_DIR / "vault.json"
 CONFIG_PATH = _CONFIG_DIR / "config.json"
 REDIS_ENV_VAR = "SAFEPASTE_REDIS_URL"
 REDIS_HASH_KEY = "saferelay:vault"
+COUNTERS_PATH = _CONFIG_DIR / "vault_counters.json"   # numbers only, no values
+REDIS_COUNTERS_KEY = "saferelay:vault:counters"
+REDIS_LOCK_KEY = "saferelay:vault:lock"
+LOCK_TIMEOUT_S = 30
 
 LICENSE_VERIFY_URL = "https://logicgrid-commerce-worker.admin-thequanthub.workers.dev/license/validate"
 
@@ -75,17 +83,13 @@ DEFAULT_CONFIG: dict = {
 
 # ── Config ───────────────────────────────────────────────────────────────────
 def _load_config() -> dict:
-    if CONFIG_PATH.exists():
-        try:
-            return {**DEFAULT_CONFIG, **json.loads(CONFIG_PATH.read_text())}
-        except Exception:
-            pass
-    return dict(DEFAULT_CONFIG)
+    # An unreadable file must stop the run: ignoring it would silently drop the
+    # Pro shields and the protected terms it holds.
+    return {**DEFAULT_CONFIG, **_read_json(CONFIG_PATH)}
 
 
 def _save_config(cfg: dict) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+    _write_private(CONFIG_PATH, json.dumps(cfg, indent=2))
 
 
 def _get_device_id() -> str:
@@ -121,16 +125,93 @@ def verify_license(license_key: str, timeout: float = 30.0) -> tuple[bool, str]:
 
 
 # ── Vault ────────────────────────────────────────────────────────────────────
+class VaultError(Exception):
+    """SafeRelay's own files cannot be used safely. Nothing may be overwritten."""
+
+
 def _get_redis():
     url = os.environ.get(REDIS_ENV_VAR, "")
-    if not url or not HAS_REDIS:
+    if not url:
         return None
+    # Falling back to the local file here would restart numbering in another
+    # vault and could later reveal the wrong value.
+    if not HAS_REDIS:
+        raise VaultError(f"{REDIS_ENV_VAR} is set but the redis package is not "
+                         "installed (pip install saferelay[redis])")
     try:
         r = redis.Redis.from_url(url, socket_timeout=2)
         r.ping()
         return r
-    except Exception:
-        return None
+    except Exception as exc:
+        raise VaultError(f"cannot reach the Redis vault ({type(exc).__name__})") from None
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace ``path`` in one step, readable by the current user only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:      # mkstemp: mode 0600
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _read_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        hint = (" Run --clear-vault to start a new vault."
+                if path in (VAULT_PATH, COUNTERS_PATH) else " Repair or remove it.")
+        raise VaultError(f"{path} cannot be read.{hint}") from None
+    if not isinstance(data, dict):
+        raise VaultError(f"{path} is not a SafeRelay file")
+    return data
+
+
+@contextlib.contextmanager
+def _vault_lock():
+    """One process at a time, so two runs can never mint the same placeholder."""
+    r = _get_redis()
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    if r:
+        lock = r.lock(REDIS_LOCK_KEY, timeout=LOCK_TIMEOUT_S * 4,
+                      blocking_timeout=LOCK_TIMEOUT_S)
+        if not lock.acquire():
+            raise VaultError("the vault is busy")
+        try:
+            yield
+        finally:
+            with contextlib.suppress(Exception):
+                lock.release()
+        return
+    _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(_CONFIG_DIR / "vault.lock", "a+b") as fh:       # freed if we crash
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise VaultError("the vault is busy") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _load_vault() -> dict:
@@ -138,24 +219,47 @@ def _load_vault() -> dict:
     if r:
         raw = r.hgetall(REDIS_HASH_KEY)
         return {k.decode(): v.decode() for k, v in raw.items()} if raw else {}
-    if VAULT_PATH.exists():
-        try:
-            return json.loads(VAULT_PATH.read_text())
-        except Exception:
-            pass
-    return {}
+    return _read_json(VAULT_PATH)
 
 
-def _save_vault(vault: dict) -> None:
+def _load_counters() -> dict:
     r = _get_redis()
     if r:
+        return {k.decode(): int(v) for k, v in r.hgetall(REDIS_COUNTERS_KEY).items()}
+    return {k: int(v) for k, v in _read_json(COUNTERS_PATH).items()}
+
+
+def _save_vault(vault: dict, counters: Optional[dict] = None) -> None:
+    r = _get_redis()
+    if r:
+        if counters:
+            r.hset(REDIS_COUNTERS_KEY, mapping=counters)
         if vault:
             r.hset(REDIS_HASH_KEY, mapping=vault)
         else:
             r.delete(REDIS_HASH_KEY)
         return
-    VAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    VAULT_PATH.write_text(json.dumps(vault, indent=2))
+    if counters:
+        _write_private(COUNTERS_PATH, json.dumps(counters))
+    _write_private(VAULT_PATH, json.dumps(vault, indent=2))
+
+
+def _clear_vault() -> None:
+    """Forget every value but remember the numbers used, so a placeholder in an
+    old document can never point at a new value."""
+    try:
+        old, counters = _load_vault(), _load_counters()
+    except VaultError:
+        if os.environ.get(REDIS_ENV_VAR):
+            raise
+        old, counters = {}, {}                 # unreadable file: start above any
+        for label in PATTERN_TYPES + ["CUSTOM_TERM"]:       # plausible number
+            counters[label] = int(time.time())
+    for ph in old:
+        label, _, num = ph.strip("[]").rpartition("_")
+        if num.isdigit():
+            counters[label] = max(counters.get(label, 0), int(num))
+    _save_vault({}, counters)
 
 
 # ── Shields (consumes client.py protect_relay_text) ──────────────────────────
@@ -185,7 +289,8 @@ class _BulkBlocked(Exception):
 
 
 def redact(text: str, shields: dict, vault: dict,
-           custom_keywords: list[str], emoji: bool = True) -> tuple[str, dict]:
+           custom_keywords: list[str], emoji: bool = True,
+           counters: Optional[dict] = None) -> tuple[str, dict]:
     """Redact using the canonical engine in client.py.
 
     Delegates to protect_relay_text so ordering, claimed-span suppression,
@@ -204,6 +309,7 @@ def redact(text: str, shields: dict, vault: dict,
 
     result = protect_relay_text(
         text, engine_shields, emoji=emoji, vault=vault, custom_terms=terms,
+        counters=counters,
     )
     if result.get("blocked"):
         raise _BulkBlocked(result)
@@ -212,6 +318,14 @@ def redact(text: str, shields: dict, vault: dict,
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main() -> None:
+    try:
+        _main()
+    except VaultError as exc:
+        print(f"saferelay: ✗ {exc}. No text emitted.", file=sys.stderr)
+        sys.exit(2)
+
+
+def _main() -> None:
     cfg = _load_config()
     is_pro = bool(cfg.get("is_licensed"))
 
@@ -304,7 +418,8 @@ def main() -> None:
 
     # ── --clear-vault ─────────────────────────────────────────────────────────
     if args.clear_vault:
-        _save_vault({})
+        with _vault_lock():
+            _clear_vault()
         print("saferelay: vault cleared.")
         return
 
@@ -379,12 +494,19 @@ def main() -> None:
 
     # ── Redact ──────────────────────────────────────────────────────────────────
     shields = _build_shields(cfg, is_pro)
-    vault = _load_vault() if is_pro else {}
     custom = cfg.get("custom_keywords", []) if is_pro else []
     emoji = not args.no_emoji
 
     try:
-        redacted, vault = redact(text, shields, vault, custom, emoji=emoji)
+        if is_pro:
+            # Load, number and save under one lock; print only once saved.
+            with _vault_lock():
+                vault, counters = _load_vault(), _load_counters()
+                redacted, vault = redact(text, shields, vault, custom,
+                                         emoji=emoji, counters=counters)
+                _save_vault(vault, counters)
+        else:
+            redacted, _ = redact(text, shields, {}, custom, emoji=emoji)
     except _BulkBlocked as blocked:
         b = blocked.block
         if b.get("errorCode") == "BULK_EXFILTRATION_RISK":
@@ -402,9 +524,6 @@ def main() -> None:
                 file=sys.stderr,
             )
         sys.exit(2)
-
-    if is_pro:
-        _save_vault(vault)
 
     print(redacted, end="")
 

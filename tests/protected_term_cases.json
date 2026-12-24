@@ -1,0 +1,16 @@
+{
+  "comment": "Shared rule for registered private terms. Keep identical in SafeRelay Desktop, Browser Relay and VS Code.",
+  "cases": [
+    {"term": "Aurora", "text": "Project Aurora ships", "found": ["Aurora"]},
+    {"term": "Aurora", "text": "project AURORA ships", "found": ["AURORA"]},
+    {"term": "Aurora", "text": "ssh aurora-db01", "found": ["aurora"]},
+    {"term": "Aurora", "text": "SET aurora_db01", "found": ["aurora"]},
+    {"term": "Aurora", "text": "aurora.internal, (Aurora)", "found": ["aurora", "Aurora"]},
+    {"term": "Aurora", "text": "Auroras preaurora aurora2", "found": []},
+    {"term": "prod-db[01]", "text": "host prod-db[01] up", "found": ["prod-db[01]"]},
+    {"term": "prod-db[01]", "text": "host prod-db0 up", "found": []},
+    {"term": "Jane Doe", "text": "cc Jane Doe's team", "found": ["Jane Doe"]},
+    {"term": "Zoë", "text": "ask ZOË; Zoën no", "found": ["ZOË"]},
+    {"term": "Aurora", "text": "Ａｕｒｏｒａ and Aur\u200bora", "found": ["Ａｕｒｏｒａ", "Aur\u200bora"]}
+  ]
+}

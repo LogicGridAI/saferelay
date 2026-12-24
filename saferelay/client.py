@@ -752,17 +752,25 @@ def _pattern_enabled(type_id: str, group: str, shields: dict) -> bool:
 #   - Right-to-left application.
 #   - FAIL-CLOSED: any engine error returns a block dict.
 # ---------------------------------------------------------------------------
+_PLACEHOLDER = re.compile(r"\[([A-Z][A-Z0-9_]*)_(\d+)\]")
+
+
 def protect_relay_text(text: str, shields: Optional[dict] = None, *,
                        emoji: bool = False,
                        vault: Optional[dict] = None,
-                       custom_terms: Optional[list[str]] = None) -> dict:
+                       custom_terms: Optional[list[str]] = None,
+                       counters: Optional[dict] = None) -> dict:
     """Protect `text`. Returns one of:
         {"text": str, "redacted": [{"type","count"}], "wasModified": bool}
         {"blocked": True, "errorCode": str, "matchCount": int, "categories": [str]}
 
     `emoji`      prefixes placeholders with 🔒.
     `vault`      if provided, each redacted span's original value is stored
-                 under its placeholder (CLI reversible vault / NDA).
+                 under its placeholder (CLI reversible vault / NDA). Entries
+                 already in it are never overwritten: a known value keeps its
+                 placeholder and a new value gets the next free number.
+    `counters`   optional {label: highest number ever used}, updated in place,
+                 so numbers are not reused after a vault has been cleared.
     `custom_terms` optional list of verbatim strings to redact as CUSTOM_TERM
                  (word-boundary, case-insensitive) — only when shields.customTerms.
     """
@@ -795,8 +803,10 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
                 for term in custom_terms:
                     if not term or not isinstance(term, str) or not term.strip():
                         continue
-                    escaped = re.escape(term.strip())
-                    cre = re.compile(r"(?<![\w-])" + escaped + r"(?![\w-])", re.IGNORECASE)
+                    escaped = re.escape(unicodedata.normalize("NFKC", term.strip()))
+                    # Same rule as the SafeRelay apps: not part of a longer word.
+                    # "Aurora" is found in "Aurora-db01" and "aurora_db01".
+                    cre = re.compile(r"(?<![^\W_])" + escaped + r"(?![^\W_])", re.IGNORECASE)
                     active.append(("CUSTOM_TERM", "customTerms", cre, None, None))
             except re.error:
                 return {"blocked": True, "errorCode": "PROTECTION_ENGINE_ERROR",
@@ -805,6 +815,15 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
         # 4. Collect spans with definition-order precedence + claimed-span
         #    suppression. claimed = list of (orig_start, orig_end) already taken.
         type_counts: dict[str, int] = {}
+        last_number: dict[str, int] = dict(counters or {})
+        known: dict[tuple[str, str], str] = {}
+        for ph, original in (vault or {}).items():
+            pm_ = _PLACEHOLDER.fullmatch(ph)
+            if pm_:
+                label, num = pm_.group(1), int(pm_.group(2))
+                last_number[label] = max(last_number.get(label, 0), num)
+                known[(label, original)] = ph
+        minted: dict[str, str] = {}
         all_spans: list[dict] = []
         claimed: list[tuple[int, int]] = []
 
@@ -828,7 +847,6 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
                         continue
                     norm_start = m.start(2)
                     norm_end = m.end(2)
-                    val_for_vault = val
                 else:
                     val = m.group(0)
                     if validator and not validator(val):
@@ -837,7 +855,6 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
                         continue
                     norm_start = m.start(0)
                     norm_end = m.end(0)
-                    val_for_vault = val
 
                 # Map normalised span -> original span.
                 orig_start = to_orig[norm_start]
@@ -848,16 +865,25 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
                     continue
 
                 pat_matches.append({"orig_start": orig_start, "orig_end": orig_end,
-                                    "val": val_for_vault})
+                                    # exactly what was in the text, not the
+                                    # normalised copy used for detection
+                                    "val": text[orig_start:orig_end]})
 
             # Number this pattern's matches left-to-right.
             pat_matches.sort(key=lambda d: d["orig_start"])
             for pm in pat_matches:
                 n = type_counts.get(emit, 0) + 1
                 type_counts[emit] = n
-                replacement = f"{prefix}[{emit}_{n}]"
-                if vault is not None:
-                    vault[f"[{emit}_{n}]"] = pm["val"]
+                if vault is None:
+                    token = f"[{emit}_{n}]"
+                else:
+                    token = known.get((emit, pm["val"]))
+                    if token is None:
+                        last_number[emit] = last_number.get(emit, 0) + 1
+                        token = f"[{emit}_{last_number[emit]}]"
+                        known[(emit, pm["val"])] = token
+                        minted[token] = pm["val"]
+                replacement = f"{prefix}{token}"
                 all_spans.append({"orig_start": pm["orig_start"],
                                   "orig_end": pm["orig_end"],
                                   "replacement": replacement})
@@ -869,6 +895,10 @@ def protect_relay_text(text: str, shields: Optional[dict] = None, *,
         for span in all_spans:
             result = result[:span["orig_start"]] + span["replacement"] + result[span["orig_end"]:]
 
+        if vault is not None:
+            vault.update(minted)
+        if counters is not None:
+            counters.update(last_number)
         redacted = [{"type": t, "count": c} for t, c in type_counts.items()]
         return {"text": result, "redacted": redacted, "wasModified": len(redacted) > 0}
 

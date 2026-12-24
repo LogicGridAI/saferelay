@@ -37,7 +37,7 @@ cat /var/log/app.log | saferelay --mask
 
 # Pro tier — full engine
 docker logs my-app | saferelay --pro --mask > clean.log
-cat ai_response.txt | saferelay --unmask
+saferelay --unmask "[US_SSN_1]"    # shows one original value
 
 # Toggle individual shields off
 cat data.txt | saferelay --pro --no-gov-cui --no-exfil
@@ -116,9 +116,18 @@ Browser extension is free (Chrome; Firefox pending). Desktop app is free to down
 ## Privacy
 
 Redaction runs locally — your clipboard and log content is never sent to SafeRelay servers.
-License activation sends only a license key and an anonymous install ID to the license
-server — no log or clipboard data, ever. Pro license verification is fully offline (Ed25519),
-so it works air-gapped.
+`--unlock` sends only the license key and an anonymous install ID to the
+license server, never log or clipboard data. After that no license call is made, so it works
+offline.
+
+**The reversible vault holds original values.** With Pro, `~/.saferelay/vault.json` keeps them in
+plain text, readable by your user account only. Run `saferelay --clear-vault` when you no longer
+need them. Free runs keep nothing, so their placeholders cannot be reversed: do not look them up
+with `--unmask`.
+
+> **Upgrade to 3.7.3 or later if you use `--unmask`.** Earlier versions restarted numbering on every
+> run, so `--unmask` could show a value from a different document. See
+> [CHANGELOG.md](https://github.com/LogicGridAI/saferelay/blob/main/CHANGELOG.md).
 
 Full privacy policy: [saferelay.ai/privacy](https://saferelay.ai/privacy)
 
