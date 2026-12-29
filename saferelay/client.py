@@ -517,6 +517,10 @@ def _ctx_64_hex(m: re.Match, source: str) -> bool:
 _DEVSEC_NON_BASIC = {"MAC_ADDRESS", "SOL_ADDRESS", "ETH_PRIVATE_KEY", "CRYPTO_KEY_64HEX"}
 
 _PATTERNS: list = [
+    # Private keys: the WHOLE block, not only its BEGIN line. Must stay first: an
+    # earlier rule that claims part of the key would cancel this one. Also covers a
+    # key on one line or in JSON (\n), one cut off before END, and PuTTY .ppk files.
+    ("PEM_KEY", "devsec", re.compile(r"""-----BEGIN\s(?:[A-Z0-9]{1,20}\s){0,3}PRIVATE\sKEY(?:\sBLOCK)?-----(?:(?:(?!-----BEGIN\s)[\s\S]){0,30000}?-----END\s(?:[A-Z0-9]{1,20}\s){0,3}PRIVATE\sKEY(?:\sBLOCK)?-----|(?:(?:\\+[rnt]|[\s"'>|#*,-])*(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\r\n\\]{1,200}|[A-Za-z0-9+/=]{16,})(?:(?:\\+[rnt]|[\s"'>|#*,-])+(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash): ?[^\r\n\\]{1,200}|[A-Za-z0-9+/=]{16,}))*(?:(?:\\+[rnt]|[\s"'>|#*,-])+[A-Za-z0-9+/]{1,15}={0,2}(?=\s*$))?)?)|Private-Lines:\s*\d{1,3}(?:\s+[A-Za-z0-9+/=]{4,64}(?=\s|$)){1,300}"""), None, None),
     # ── Connection strings (devsec basic) ──────────────────────────────────
     ("CONN_STRING", "devsec", re.compile(
         r"\b([a-z][a-z0-9+.\-]*://[^:/\s@]+:)([^\s]+?)(@[a-zA-Z0-9.\-]+(?::\d+)?(?:[/\s]|$))",
@@ -567,7 +571,6 @@ _PATTERNS: list = [
     ("ETH_PRIVATE_KEY", "devsec", re.compile(r"\b0x[a-fA-F0-9]{64}\b"), None, None),
     ("SEED_PHRASE", "devsec", re.compile(r"\b([a-z]{3,8}\s){11}[a-z]{3,8}\b"), _v_seed_12, None),
     ("SEED_PHRASE", "devsec", re.compile(r"\b([a-z]{3,8}\s){23}[a-z]{3,8}\b"), _v_seed_24, None),
-    ("PEM_KEY", "devsec", re.compile(r"-----BEGIN\s(?:RSA\s|EC\s|OPENSSH\s)?PRIVATE KEY-----"), None, None),
     # ── ENV_VALUE — label-preserve (devsec basic) ───────────────────────────
     # dlp.js uses a lookbehind on ^KEY= plus a negative lookahead for named
     # prefixes; Python captures (KEY=)(value) and preserves g1, validating g2.

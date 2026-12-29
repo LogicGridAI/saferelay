@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.7.4 (security)
+
+- **Private keys are now hidden completely.** Earlier versions replaced only the
+  `-----BEGIN PRIVATE KEY-----` line and left the key itself in the output. Now the whole block is
+  replaced, for RSA, EC, DSA, OpenSSH, PKCS#8, encrypted, PGP and PuTTY keys, on one line, inside
+  JSON, or cut off before the END line.
+
+If you sent a private key through an earlier version, replace that key.
+
 ## 3.7.3 (security)
 
 - **`--unmask` can no longer show a value from another document.** Numbering restarted on every

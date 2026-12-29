@@ -1,4 +1,6 @@
 """Run against an INSTALLED package:  python -m unittest tests/test_release.py"""
+import base64
+import hashlib
 import json
 import os
 import re
@@ -117,6 +119,46 @@ class Library(unittest.TestCase):
             out = protect_relay_text(case["text"], OFF, vault=vault, custom_terms=[case["term"]])["text"]
             got = [vault[p] for p in re.findall(r"\[CUSTOM_TERM_\d+\]", out)]
             self.assertEqual(got, case["found"], case["text"])
+
+
+class PrivateKeys(unittest.TestCase):
+    """The whole key is hidden, not only its BEGIN line. Same cases in every SafeRelay product."""
+    # Made-up key text, never a real key.
+    BODY = [base64.b64encode(hashlib.sha512(b"line%d" % i).digest()).decode()[:64] for i in range(12)]
+
+    def pem(self, tag="", body=None):
+        return "\n".join(["-----BEGIN %sPRIVATE KEY-----" % tag, *(body or self.BODY),
+                          "-----END %sPRIVATE KEY-----" % tag])
+
+    def cases(self):
+        lines = self.pem().split("\n")
+        yield from ((t, "before\n%s\nafter" % self.pem(t))
+                    for t in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "))
+        yield "PGP", "before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n%s\n=aB3d\n-----END PGP PRIVATE KEY BLOCK-----\nafter" % "\n".join(self.BODY)
+        yield "old encrypted RSA", "before\n%s\nafter" % self.pem("RSA ", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,00FF", "", *self.BODY])
+        yield "JSON", 'before {"k": %s} after' % json.dumps(self.pem())
+        yield "one line", "before %s after" % self.pem().replace("\n", " ")
+        yield "Windows lines, quoted", "before\r\n> %s\r\nafter" % self.pem().replace("\n", "\r\n> ")
+        yield "cut off", "before\n" + "\n".join(lines[:9]) + "\nabc12"
+        yield "cut off, JSON", 'before "' + "\\n".join(lines[:9])
+        yield "two keys", "before\n%s\nmiddle\n%s\nafter" % (self.pem("RSA "), self.pem("EC "))
+        yield "PuTTY", "before\nPuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 12\n%s\nPrivate-MAC: 00ff\nafter" % "\n".join(self.BODY)
+
+    def test_the_whole_key_is_hidden(self):
+        for shields in ({"basicProtection": True}, SafeRelayClient.DEFAULT_SHIELDS):
+            for name, text in self.cases():
+                with self.subTest(name):
+                    vault = {}
+                    out = protect_relay_text(text, shields, vault=vault)["text"]
+                    self.assertEqual([b for b in self.BODY if b[:16] in out or b[-16:] in out], [])
+                    self.assertTrue(out.startswith("before") and ("middle" in out) == ("middle" in text))
+                    for ph, original in vault.items():
+                        out = out.replace(ph, original)
+                    self.assertEqual(out, text)
+
+    def test_public_keys_stay(self):
+        t = self.pem().replace("PRIVATE", "PUBLIC")
+        self.assertEqual(protect_relay_text(t, {"basicProtection": True})["text"], t)
 
 
 if __name__ == "__main__":
